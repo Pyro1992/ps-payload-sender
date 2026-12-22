@@ -31,3 +31,7 @@ Kleine Android-App, die Payloads (`.elf`, `.bin`) über das lokale Netz an eine 
 ## Building
 
 Plain Java, no Gradle: `ANDROID_BUILD=/path/to/jdk-and-sdk ./build.sh`. See the comments in `build.sh`.
+
+## License
+
+[MIT](LICENSE)
