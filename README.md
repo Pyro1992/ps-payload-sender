@@ -4,6 +4,10 @@ Small Android app that sends a payload (`.elf`, `.bin`) to a PS4 or PS5 over the
 
 [**Download the latest APK**](https://github.com/Pyro1992/ps-payload-sender/releases/latest) · Android 8.0 or newer · no root · English and German
 
+<p align="center">
+  <img src="docs/screenshot.png" width="300" alt="PS4/PS5 Payload Sender: IP address and port, selected payload, favourite slots and send buttons">
+</p>
+
 ## Features
 
 - Shows connection, transfer progress and a clear error if something fails
