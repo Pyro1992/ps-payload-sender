@@ -7,11 +7,13 @@ Small Android app that sends a payload (`.elf`, `.bin`) to a PS4 or PS5 over the
 ## Features
 
 - Shows connection, transfer progress and a clear error if something fails
-- Three slots for your favourite payloads
+- Finds the console: searches the local network for the loader port
+- Three slots for your favourite payloads, which can also be sent one after another with a pause
 - Optional payload folder: all `.elf` and `.bin` files in it, including subfolders, are listed in the app
 - Remembers IP address, port and the last payload
 - Works on Wi-Fi without internet access
 - Shows text output that the payload sends back
+- Built-in updater: checks the GitHub releases once a day and on request in the settings
 
 ## Usage
 
