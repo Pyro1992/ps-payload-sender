@@ -17,7 +17,7 @@
     <string name="err_other">Error: %1$s</string>
     <string name="no_picker">No file picker found</string>
     <string name="slot_empty">Slot %1$d</string>
-    <string name="slot_hint">Tap = select, long press = change</string>
+    <string name="slot_hint">Tap = select, long press = change or delete</string>
     <string name="slot_replace">Replace payload</string>
     <string name="slot_clear">Clear slot</string>
     <string name="slot_not_saved">This file cannot be remembered. Please pick it from another location.</string>
@@ -59,4 +59,16 @@
     <string name="sending_section">Sending</string>
     <string name="pause">Pause between payloads</string>
     <string name="seconds">%1$d seconds</string>
+    <string name="pick_title_delete">Choose payload (long press = delete)</string>
+    <string name="delete_file">Delete file …</string>
+    <string name="delete">Delete</string>
+    <string name="delete_title">Delete file?</string>
+    <string name="delete_text">\"%1$s\" will be permanently deleted from the storage, not just from the app. This cannot be undone.</string>
+    <string name="deleted">Deleted: %1$s</string>
+    <string name="delete_failed">\"%1$s\" could not be deleted. The file may no longer exist, or the storage does not allow it.</string>
+    <string name="delete_denied_folder">The app has no permission to delete here. Please select the payload folder again, then retry.</string>
+    <string name="delete_denied_file">The app has no permission to delete this file. Please choose the file again, then retry.</string>
+    <string name="folder_select">Select folder</string>
+    <string name="files_gone">No longer exists, removed from the app: %1$s</string>
+    <string name="unreachable">not available</string>
 </resources>

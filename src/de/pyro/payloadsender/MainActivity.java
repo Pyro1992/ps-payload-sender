@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.UriPermission;
 import android.database.Cursor;
 import android.graphics.Typeface;
 import android.net.ConnectivityManager;
@@ -17,7 +18,10 @@ import android.net.RouteInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Environment;
 import android.os.Looper;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.text.InputType;
@@ -45,12 +49,14 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class MainActivity extends Activity {
     private static final int PICK = 1, PICK_FOLDER = 2;
-    private static final int SLOTS = 3, NO_SLOT = -1, MAX_DEPTH = 4;
+    private static final int SLOTS = 6, SLOTS_PER_ROW = 3, NO_SLOT = -1, MAX_DEPTH = 4;
     private static final int GREEN = 0xFF66BB6A, RED = 0xFFEF5350, GREY = 0xFFBDBDBD;
     private static final String REPO = "github.com/" + Updater.REPO;
     private static final long UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000L;
@@ -65,6 +71,8 @@ public class MainActivity extends Activity {
     private String currentName;
     private final TextView[] slots = new TextView[SLOTS];
     private Uri file;
+    /** Remembered files that cannot be read right now, e.g. because the SD card is not inserted. */
+    private Set<String> unreachable = new HashSet<>();
     /** Slot the running file selection is for, or NO_SLOT for a one-off choice. */
     private int pickFor = NO_SLOT;
     /** Only the newest transfer may write to the screen; older ones can still be draining. */
@@ -99,6 +107,12 @@ public class MainActivity extends Activity {
 
         long since = System.currentTimeMillis() - prefs.getLong("updateCheck", 0);
         if (b == null && (since < 0 || since > UPDATE_INTERVAL_MS)) checkUpdate(false);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        checkFiles();
     }
 
     private View mainPage() {
@@ -142,14 +156,24 @@ public class MainActivity extends Activity {
         chosen = ui.label("", 17, ui.text);
         chosen.setMaxLines(2);
         chosen.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        root.addView(ui.item(R.drawable.ic_file, ui.label(getString(R.string.payload), 13, ui.dim), chosen,
-                v -> choose(NO_SLOT)), ui.below(10));
+        View card = ui.item(R.drawable.ic_file, ui.label(getString(R.string.payload), 13, ui.dim), chosen,
+                v -> choose(NO_SLOT));
+        card.setOnLongClickListener(v -> {
+            if (file == null || busy()) return false;
+            confirmDelete(file, currentName, null);
+            return true;
+        });
+        root.addView(card, ui.below(10));
 
         root.addView(ui.section(R.string.favourites));
-        LinearLayout slotRow = new LinearLayout(this);
-        slotRow.setBaselineAligned(false);
+        LinearLayout slotRow = null;
         for (int i = 0; i < SLOTS; i++) {
             final int slot = i;
+            if (i % SLOTS_PER_ROW == 0) {
+                slotRow = new LinearLayout(this);
+                slotRow.setBaselineAligned(false);
+                root.addView(slotRow, ui.below(i == 0 ? 0 : 10));
+            }
             TextView bt = ui.label("", 13, ui.text);
             bt.setGravity(Gravity.CENTER);
             bt.setMaxLines(4);
@@ -159,10 +183,9 @@ public class MainActivity extends Activity {
             bt.setOnLongClickListener(v -> { editSlot(slot); return true; });
             slots[i] = bt;
             LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ui.dp(92), 1f);
-            if (i > 0) sp.leftMargin = ui.dp(10);
+            if (i % SLOTS_PER_ROW > 0) sp.leftMargin = ui.dp(10);
             slotRow.addView(bt, sp);
         }
-        root.addView(slotRow);
         TextView hint = ui.label(getString(R.string.slot_hint), 12, ui.dim);
         hint.setGravity(Gravity.CENTER);
         root.addView(hint, ui.below(8));
@@ -415,8 +438,10 @@ public class MainActivity extends Activity {
         for (int i = 0; i < SLOTS; i++) {
             String uri = prefs.getString("slot" + i, null);
             boolean active = uri != null && file != null && uri.equals(file.toString());
-            slots[i].setText(uri == null ? "+\n" + getString(R.string.slot_empty, i + 1) : shortName(prefs.getString("slotName" + i, "")));
-            slots[i].setTextColor(uri == null ? ui.dim : ui.text);
+            boolean missing = uri != null && unreachable.contains(uri);
+            slots[i].setText(uri == null ? "+\n" + getString(R.string.slot_empty, i + 1)
+                    : shortName(prefs.getString("slotName" + i, "")) + (missing ? "\n" + getString(R.string.unreachable) : ""));
+            slots[i].setTextColor(uri == null || missing ? ui.dim : ui.text);
             slots[i].setBackground(ui.touchable(active ? 0xFF234A94 : ui.card, active ? ui.accentLight : ui.line, 24));
         }
     }
@@ -436,20 +461,164 @@ public class MainActivity extends Activity {
     private void useSlot(int slot) {
         String uri = prefs.getString("slot" + slot, null);
         if (uri == null) choose(slot);
-        else select(Uri.parse(uri), prefs.getString("slotName" + slot, ""), NO_SLOT, true);
+        else {
+            select(Uri.parse(uri), prefs.getString("slotName" + slot, ""), NO_SLOT, true);
+            checkFiles();
+        }
     }
 
     private void editSlot(int slot) {
         if (prefs.getString("slot" + slot, null) == null) { choose(slot); return; }
-        String[] items = {getString(R.string.slot_replace), getString(R.string.slot_clear)};
+        List<String> items = new ArrayList<>();
+        items.add(getString(R.string.slot_replace));
+        items.add(getString(R.string.slot_clear));
+        if (!busy()) items.add(getString(R.string.delete_file));
         new AlertDialog.Builder(this)
                 .setTitle(prefs.getString("slotName" + slot, ""))
-                .setItems(items, (d, which) -> {
+                .setItems(items.toArray(new String[0]), (d, which) -> {
                     if (which == 0) { choose(slot); return; }
+                    if (which == 2) {
+                        confirmDelete(Uri.parse(prefs.getString("slot" + slot, "")), prefs.getString("slotName" + slot, ""), null);
+                        return;
+                    }
                     prefs.edit().remove("slot" + slot).remove("slotName" + slot).apply();
                     showFile(currentName);
                 })
                 .show();
+    }
+
+    private boolean busy() {
+        return queue != null || !send.isEnabled();
+    }
+
+    /** Asks, then deletes the file itself from the storage. */
+    private void confirmDelete(Uri uri, String name, Runnable deleted) {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.delete_title)
+                .setMessage(getString(R.string.delete_text, name))
+                .setPositiveButton(R.string.delete, (d, w) -> { if (delete(uri, name) && deleted != null) deleted.run(); })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
+    }
+
+    private boolean delete(Uri uri, String name) {
+        boolean ok;
+        try {
+            ok = DocumentsContract.deleteDocument(getContentResolver(), uri);
+        } catch (SecurityException e) {
+            // Folders chosen before version 1.6 were stored with read access only.
+            AlertDialog.Builder d = new AlertDialog.Builder(this).setNegativeButton(R.string.close, null);
+            if (DocumentsContract.isTreeUri(uri)) {
+                d.setMessage(R.string.delete_denied_folder).setPositiveButton(R.string.folder_select,
+                        (x, w) -> start(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER));
+            } else {
+                d.setMessage(R.string.delete_denied_file);
+            }
+            d.show();
+            return false;
+        } catch (Exception e) {
+            ok = false;
+        }
+        if (!ok) { message(getString(R.string.delete_failed, name)); return false; }
+
+        forget(uri);
+        showFile(currentName);
+        status(GREEN, getString(R.string.deleted, name));
+        return true;
+    }
+
+    /** Clears all slots with this file and the selection, if it is the selected one. */
+    private void forget(Uri uri) {
+        SharedPreferences.Editor e = prefs.edit();
+        for (int i = 0; i < SLOTS; i++) {
+            String s = prefs.getString("slot" + i, null);
+            if (s != null && sameFile(Uri.parse(s), uri)) e.remove("slot" + i).remove("slotName" + i);
+        }
+        if (file != null && sameFile(file, uri)) {
+            file = null;
+            currentName = null;
+            e.remove("file").remove("name");
+        }
+        e.apply();
+    }
+
+    /** Looks in the background whether the remembered files still exist and forgets deleted ones. */
+    private void checkFiles() {
+        final Set<String> uris = new HashSet<>();
+        for (int i : filledSlots()) uris.add(prefs.getString("slot" + i, null));
+        if (file != null) uris.add(file.toString());
+        if (uris.isEmpty()) return;
+        new Thread(() -> {
+            final Set<String> gone = new HashSet<>(), unknown = new HashSet<>();
+            for (String s : uris) {
+                Uri uri = Uri.parse(s);
+                if (canQuery(uri)) continue;
+                (isGone(uri) ? gone : unknown).add(s);
+            }
+            runOnUiThread(() -> {
+                if (isDestroyed() || busy()) return;
+                Set<String> names = new HashSet<>();
+                for (int i : filledSlots()) {
+                    if (gone.contains(prefs.getString("slot" + i, null))) names.add(prefs.getString("slotName" + i, ""));
+                }
+                if (file != null && gone.contains(file.toString()) && currentName != null) names.add(currentName);
+                for (String s : gone) forget(Uri.parse(s));
+                unreachable = unknown;
+                showFile(currentName);
+                if (!names.isEmpty()) status(GREY, getString(R.string.files_gone, TextUtils.join(", ", names)));
+            });
+        }).start();
+    }
+
+    private boolean canQuery(Uri uri) {
+        String[] cols = {DocumentsContract.Document.COLUMN_DOCUMENT_ID};
+        try (Cursor c = getContentResolver().query(uri, cols, null, null, null)) {
+            return c != null && c.moveToFirst();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * An unreadable file only counts as deleted if nothing else explains it: its storage is mounted
+     * and the app still has access. Otherwise removing the SD card would empty the slots.
+     */
+    private boolean isGone(Uri uri) {
+        if (!"com.android.externalstorage.documents".equals(uri.getAuthority())) return false;
+        try {
+            Uri granted = uri;
+            if (DocumentsContract.isTreeUri(uri)) {
+                String id = DocumentsContract.getTreeDocumentId(uri);
+                granted = DocumentsContract.buildTreeDocumentUri(uri.getAuthority(), id);
+                if (!canQuery(DocumentsContract.buildDocumentUriUsingTree(granted, id))) return false;
+            }
+            boolean access = false;
+            for (UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+                access |= p.isReadPermission() && p.getUri().equals(granted);
+            }
+            return access && isMounted(DocumentsContract.getDocumentId(uri).split(":")[0]);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private boolean isMounted(String volume) {
+        for (StorageVolume v : getSystemService(StorageManager.class).getStorageVolumes()) {
+            boolean same = v.isPrimary() ? volume.equals("primary") : volume.equalsIgnoreCase(v.getUuid());
+            if (same) return Environment.MEDIA_MOUNTED.equals(v.getState());
+        }
+        return false;
+    }
+
+    /** The same file has different addresses when chosen through the folder and through the file picker. */
+    private static boolean sameFile(Uri a, Uri b) {
+        if (a.equals(b)) return true;
+        try {
+            return a.getAuthority().equals(b.getAuthority())
+                    && DocumentsContract.getDocumentId(a).equals(DocumentsContract.getDocumentId(b));
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Makes a file the current payload and, if a slot is given, stores it there. */
@@ -518,7 +687,14 @@ public class MainActivity extends Activity {
             for (int i = 0; i < names.length; i++) names[i] = found.get(i).path;
             d.setItems(names, (x, w) -> select(found.get(w).uri, found.get(w).name, slot, true));
         }
-        d.show();
+        AlertDialog list = d.show();
+        if (found.isEmpty() || !readable || busy()) return;
+        list.setTitle(R.string.pick_title_delete);
+        list.getListView().setOnItemLongClickListener((parent, view, pos, id) -> {
+            Entry e = found.get(pos);
+            confirmDelete(e.uri, e.path, () -> { list.dismiss(); choose(slot); });
+            return true;
+        });
     }
 
     private void scan(Uri tree, String dir, String prefix, int depth, List<Entry> found) {
@@ -563,10 +739,16 @@ public class MainActivity extends Activity {
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         boolean persistent = true;
+        int read = Intent.FLAG_GRANT_READ_URI_PERMISSION;
         try {
-            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            // Write access is only needed to delete files; not every storage offers it.
+            getContentResolver().takePersistableUriPermission(uri, read | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         } catch (SecurityException e) {
-            persistent = false;
+            try {
+                getContentResolver().takePersistableUriPermission(uri, read);
+            } catch (SecurityException e2) {
+                persistent = false;
+            }
         }
         if (request == PICK_FOLDER) {
             if (persistent) prefs.edit().putString("folder", uri.toString()).apply();
@@ -759,6 +941,7 @@ public class MainActivity extends Activity {
             if (in == null) throw new IOException();
         } catch (IOException | RuntimeException e) {
             finish(id, RED, getString(R.string.err_file));
+            runOnUiThread(this::checkFiles);
             return;
         }
         try (InputStream src = in) {
